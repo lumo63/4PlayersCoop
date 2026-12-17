@@ -3560,11 +3560,16 @@ std::uintptr_t find_larp_image_base() {
     }
     return 0;
 }
+std::uintptr_t g_splitOwner = 0;
+float g_splitW = 0.0f;
+float g_splitH = 0.0f;
+int g_splitPatchLogs = 0;
 bool dump_split_owner(const shvi_api* api) {
     const auto base = find_larp_image_base();
     if (!base) return false;
     const auto owner = *reinterpret_cast<const std::uintptr_t*>(base + 0xA94D9F0);
     if (!owner) return false;
+    g_splitOwner = owner;
     char line[300];
     std::snprintf(line, sizeof(line), "story_probe: split diag image=0x%llX owner=0x%llX",
                   static_cast<unsigned long long>(base), static_cast<unsigned long long>(owner));
@@ -5851,6 +5856,27 @@ void run(void*) {
                 coopCam.splitHasClone = false;
             }
             coopCam.update(groupPositions, dt, followGameplayOrbit && finite(grot), grot, lookingBehind);
+            if (g_splitPrototype && g_splitOwner) {
+                // Fork: split prototype v1 - published viewport rect {x, y, w, h} at owner+0x728.
+                float* vp = reinterpret_cast<float*>(g_splitOwner + 0x728);
+                if (g_splitW <= 0.0f && vp[2] > 16.0f && vp[3] > 16.0f) {
+                    g_splitW = vp[2];
+                    g_splitH = vp[3];
+                }
+                if (g_splitW > 0.0f) {
+                    const bool rightHalf = (coopCam.splitTick & 1) != 0;
+                    vp[0] = rightHalf ? g_splitW * 0.5f : 0.0f;
+                    vp[1] = 0.0f;
+                    vp[2] = g_splitW * 0.5f;
+                    vp[3] = g_splitH;
+                    if (g_splitPatchLogs < 4) {
+                        ++g_splitPatchLogs;
+                        char lbuf[160];
+                        std::snprintf(lbuf, sizeof(lbuf), "story_probe: split vp side=%s x=%.0f w=%.0f h=%.0f", rightHalf ? "R" : "L", vp[0], vp[2], vp[3]);
+                        api->log(lbuf);
+                    }
+                }
+            }
             if (!wasRendering && coopCam.renderConfirmed) {
                 update_hud_ready(clones, true, winmmPads);
             }
