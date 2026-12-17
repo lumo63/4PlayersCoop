@@ -195,6 +195,26 @@ index 0000000..0ff69d6
 +        );
 +    }
 +}
+diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
+index d61ae0e..e6b9c8d 100644
+--- a/crates/larp-gpu/src/host.rs
++++ b/crates/larp-gpu/src/host.rs
+@@ -2738,8 +2738,14 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
+             tracing::info!(min = o1.WaveLaneCountMin, max, "host device: wave lanes");
+         }
+         if policy.vendor == crate::vendor::Vendor::Nvidia {
+-            if usage.needs_streamline(crate::xefg::on()) {
++            // LARP_NO_STREAMLINE=1 (co-op diagnostics): leave Streamline unloaded, so the swap
++            // chain is the system's and an external DXGI Present hook (ScriptHook overlay) sees it.
++            let no_streamline = std::env::var_os("LARP_NO_STREAMLINE")
++                .is_some_and(|v| !v.is_empty() && v != "0");
++            if usage.needs_streamline(crate::xefg::on()) && !no_streamline {
+                 crate::streamline::init(&device);
++            } else if usage.needs_streamline(crate::xefg::on()) {
++                tracing::info!("Streamline: left off (LARP_NO_STREAMLINE); the swap chain is the system's, no DLSS frame generation or Reflex through Streamline");
+             }
+             #[cfg(feature = "aftermath")]
+             crate::aftermath::initialize(&device);
 diff --git a/crates/larp-hle/src/modules/gameinput.rs b/crates/larp-hle/src/modules/gameinput.rs
 index 9d95713..3dba155 100644
 --- a/crates/larp-hle/src/modules/gameinput.rs
