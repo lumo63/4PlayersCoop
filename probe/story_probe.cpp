@@ -3502,6 +3502,8 @@ Vec3 spot_near_player(Ref player, bool hasForward, int cloneIdx) {
 
 // Fork: one-line pads summary, refreshed every tick from the main loop.
 char g_padsStatus[96] = "";
+// Fork: movement diagnostics (rate-limited log).
+std::uint64_t g_moveDiagMs = 0;
 
 void update_hud_ready(const std::vector<CloneSlot>& clones,
                       bool camOn, const WinMmPadInfo winmm[kMaxWinMmPads]) {
@@ -4106,7 +4108,13 @@ void run(void*) {
             bool changed = false;
             for (auto& clone : clones) {
                 if (clone.device == primaryPad || !is_device_available(clone.device, padConnected, winmmPads)) {
-                    changed |= clone.device != InputDevice::None;
+                    if (clone.device != InputDevice::None) {
+                        changed = true;
+                        char lmsg[96];
+                        std::snprintf(lmsg, sizeof(lmsg), "story_probe: %s lost device (unavailable)",
+                                      coop_menu::slot_tag(clone.slotId));
+                        api->log(lmsg);
+                    }
                     clone.device = InputDevice::None;
                 }
             }
@@ -6025,6 +6033,13 @@ void run(void*) {
             }
 
             if (inVeh != c.wasInVeh) {
+                {
+                    char vmsg[128];
+                    std::snprintf(vmsg, sizeof(vmsg), "story_probe: %s %s vehicle pos=(%.1f,%.1f,%.1f)",
+                                  coop_menu::slot_tag(c.slotId), inVeh ? "entered" : "left",
+                                  cpos.x, cpos.y, cpos.z);
+                    api->log(vmsg);
+                }
                 c.wasInVeh = inVeh;
                 c.leavePendingUntilMs = 0;
                 c.lastDriveAction = -1;
@@ -6557,6 +6572,16 @@ void run(void*) {
                 dy /= length;
                 const float heading = wrap_rad(std::atan2(-dx, dy));
                 const float pace = in.sprint ? 3.0f : in.walk ? 1.0f : clampf(inputMag * 2.0f, 0.8f, 2.0f);
+                if (tNow - g_moveDiagMs >= 500) {
+                    g_moveDiagMs = tNow;
+                    char mmsg[240];
+                    std::snprintf(mmsg, sizeof(mmsg),
+                                  "story_probe: %s move fwd=%.2f right=%.2f dx=%.2f dy=%.2f hdg=%.2f basis=(%.2f,%.2f,%.2f,%.2f) pos=(%.1f,%.1f) anim=%d aim=%d",
+                                  coop_menu::slot_tag(c.slotId), in.moveFwd, in.moveRight, dx, dy, heading,
+                                  camFx, camFy, camRx, camRy, cpos.x, cpos.y,
+                                  int(mode == MoveMode::Anim), int(in.aim));
+                    api->log(mmsg);
+                }
 
                 if (mode == MoveMode::Anim && hasWalkTask) {
                     if (refresh_walk_task(c, heading, pace, tNow)) {
