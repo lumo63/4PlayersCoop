@@ -25,7 +25,10 @@ jobs:
         shell: pwsh
         run: |
           cd source-vodka
-          git apply ../patches/vodka-v0.7.7-coop.patch
+          git init -q .
+          git apply --verbose ../patches/vodka-v0.7.7-coop.patch
+          if (-not (Select-String -Path apps/larp/src/main.rs -Pattern 'mod scripthook_host' -Quiet)) { throw 'patch not applied: main.rs' }
+          if (-not (Select-String -Path crates/larp-hle/src/modules/gameinput.rs -Pattern 'CoopSlots' -Quiet)) { throw 'patch not applied: gameinput.rs' }
       - name: Build host
         shell: pwsh
         env:
