@@ -512,6 +512,7 @@ void read_input_preferences(InputDevice& protagonist, std::array<ClonePreference
     used[static_cast<int>(protagonist)] = protagonist != InputDevice::None;
     for (std::size_t slot = 0; slot < clones.size(); ++slot) {
         const auto device = input_preference_device(devices[slot]);
+        if (device == InputDevice::Keyboard) continue;  // fork: a clone never takes the keyboard
         const auto id = static_cast<int>(device);
         if (device != InputDevice::None && used[id]) continue;
         clones[slot] = {device, devices[slot] == -1};
@@ -1507,10 +1508,11 @@ bool is_device_available(InputDevice dev, const bool padConnected[4], const WinM
 InputDevice pick_default_device(const std::vector<CloneSlot>& clones, const bool padConnected[4],
                                 const WinMmPadInfo winmm[kMaxWinMmPads], InputDevice primary,
                                 const std::array<ClonePreferences, kMaxClones>& preferences) {
+    // Fork: a clone never falls back to the keyboard. Without a free pad it stays
+    // unassigned (None) and is picked up as soon as a pad connects, even mid-game.
     constexpr InputDevice kPriority[] = {
         InputDevice::Pad0, InputDevice::Pad1, InputDevice::Pad2, InputDevice::Pad3,
-        InputDevice::Joy0, InputDevice::Joy1, InputDevice::Joy2, InputDevice::Joy3,
-        InputDevice::Keyboard
+        InputDevice::Joy0, InputDevice::Joy1, InputDevice::Joy2, InputDevice::Joy3
     };
     for (InputDevice dev : kPriority) {
         const bool reserved = std::any_of(preferences.begin(), preferences.end(), [dev](const ClonePreferences& preference) {
@@ -4110,7 +4112,8 @@ void run(void*) {
                 const auto& preference = slotPreferences[clone.slotId];
                 if (preference.autoAssignDevice) {
                     clone.device = pick_default_device(clones, padConnected, winmmPads, primaryPad, slotPreferences);
-                } else if (preference.device != primaryPad && is_device_available(preference.device, padConnected, winmmPads) &&
+                } else if (preference.device != primaryPad && preference.device != InputDevice::Keyboard &&
+                           is_device_available(preference.device, padConnected, winmmPads) &&
                            !device_in_use(clones, preference.device)) {
                     clone.device = preference.device;
                 }
