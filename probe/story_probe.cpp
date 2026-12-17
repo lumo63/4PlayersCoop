@@ -515,7 +515,10 @@ void read_input_preferences(InputDevice& protagonist, std::array<ClonePreference
         if (device == InputDevice::Keyboard) continue;  // fork: a clone never takes the keyboard
         const auto id = static_cast<int>(device);
         if (device != InputDevice::None && used[id]) continue;
-        clones[slot] = {device, devices[slot] == -1};
+        // Fork: a saved "Unassigned" (0) must not pin the clone to no device for good -
+        // it behaves as automatic, so a pad that connects later is picked up.
+        const bool automatic = devices[slot] == -1 || device == InputDevice::None;
+        clones[slot] = {device, automatic};
         used[id] = device != InputDevice::None;
     }
 }
@@ -4118,6 +4121,12 @@ void run(void*) {
                     clone.device = preference.device;
                 }
                 changed |= clone.device != InputDevice::None;
+                if (clone.device != InputDevice::None) {
+                    char dmsg[96];
+                    std::snprintf(dmsg, sizeof(dmsg), "story_probe: %s device=%s",
+                                  coop_menu::slot_tag(clone.slotId), device_name(clone.device, winmmPads));
+                    api->log(dmsg);
+                }
             }
             if (changed) update_hud_ready(clones, coopCam.renderConfirmed, winmmPads);
         }
