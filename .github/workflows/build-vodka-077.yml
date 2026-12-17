@@ -1,0 +1,43 @@
+name: build-vodka-077
+on:
+  workflow_dispatch:
+  push:
+    branches: [vodka-0.7.7]
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust 1.98.1
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal --target x86_64-pc-windows-msvc
+          rustup default 1.98.1
+          rustc -V
+      - name: Fetch VODKA v0.7.7 source
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://codeload.github.com/skuza-oss/vodka/zip/refs/tags/v0.7.7" -OutFile vodka.zip
+          Expand-Archive vodka.zip -DestinationPath srcroot
+          Move-Item srcroot/vodka-0.7.7 source-vodka
+      - name: Apply coop patch for 0.7.7
+        shell: pwsh
+        run: |
+          cd source-vodka
+          git apply ../patches/vodka-v0.7.7-coop.patch
+      - name: Build host
+        shell: pwsh
+        env:
+          RUSTFLAGS: -C target-cpu=x86-64-v3
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+          VODKA_BUILD_ID: 4playerscoop-v2.0.0
+        run: |
+          cd source-vodka
+          cargo build --locked --release -p larp --target x86_64-pc-windows-msvc
+      - name: Upload vodka.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: vodka-077-coop
+          path: source-vodka/target/x86_64-pc-windows-msvc/release/vodka.exe
