@@ -782,6 +782,12 @@ struct CoopCamera {
     float timeWithoutViewport = 0.0f;
     bool renderConfirmed = false;
     CoopCameraView renderedView{};
+    // Fork: split prototype - alternate shared view (even ticks) with P2 chase view (odd ticks).
+    bool split = false;
+    bool splitHasClone = false;
+    Vec3 splitClonePos{0, 0, 0};
+    float splitCloneHeading = 0.0f;
+    std::uint64_t splitTick = 0;
 
 
     void enable(const std::vector<Vec3>& positions, Vec3 gameplayCamPos, float gameplayFov,
@@ -871,7 +877,7 @@ struct CoopCamera {
     void update(const std::vector<Vec3>& positions, float dt,
                 bool hasGameplayRot, Vec3 gameplayRotRad, bool lookingBehind) {
         update_group(positions);
-        if (hasGameplayRot && finite(gameplayRotRad) && !lookingBehind) {
+        if (hasGameplayRot && finite(gameplayRotRad) && !lookingBehind && !split) {
             yawRad = wrap_rad(gameplayRotRad.z);
             userPitchOffset = clampf(-gameplayRotRad.x - 0.20f, -0.30f, 0.55f);
         }
@@ -909,12 +915,23 @@ struct CoopCamera {
     }
 
     void publish_view(float dt) {
+        Vec3 vCam = camPos, vLook = lookAt;
+        float vFov = fov;
+        if (split && splitHasClone) {
+            if ((++splitTick & 1) != 0) {
+                const float fx = -std::sin(splitCloneHeading);
+                const float fy =  std::cos(splitCloneHeading);
+                vCam  = Vec3{splitClonePos.x - fx * 4.2f, splitClonePos.y - fy * 4.2f, splitClonePos.z + 2.2f};
+                vLook = Vec3{splitClonePos.x + fx * 2.0f, splitClonePos.y + fy * 2.0f, splitClonePos.z + 1.2f};
+                vFov  = 62.0f;
+            }
+        }
         Vec3 forward, right, up;
-        if (build_cam_basis_3d(camPos, lookAt, forward, right, up)) {
+        if (build_cam_basis_3d(vCam, vLook, forward, right, up)) {
             const CoopCameraView view{{{right.x, right.y, right.z, 0.0f},
                                        {forward.x, forward.y, forward.z, 0.0f},
                                        {up.x, up.y, up.z, 0.0f},
-                                       {camPos.x, camPos.y, camPos.z, 1.0f}}, fov};
+                                       {vCam.x, vCam.y, vCam.z, 1.0f}}, vFov};
             if (shvi::invoke<std::int32_t>(kPublishCoopView, &view, &renderedView) == kCoopViewApplied) {
                 if (!renderConfirmed) shvi::api()->log("story_probe: coop gameplay viewport updated");
                 renderConfirmed = true;
@@ -933,6 +950,13 @@ struct CoopCamera {
     }
 
     void get_movement_basis(float& fx, float& fy, float& rx, float& ry) const {
+        if (split) {
+            fx = -std::sin(yawRad);
+            fy =  std::cos(yawRad);
+            rx = fy;
+            ry = -fx;
+            return;
+        }
         const auto& forward = renderedView.pose[1];
         const float length = std::hypot(forward[0], forward[1]);
         if (length > 0.001f && std::isfinite(length)) {
@@ -3504,6 +3528,8 @@ Vec3 spot_near_player(Ref player, bool hasForward, int cloneIdx) {
 char g_padsStatus[96] = "";
 // Fork: movement diagnostics (rate-limited log).
 std::uint64_t g_moveDiagMs = 0;
+// Fork: split-screen prototype v0 - alternate the shared camera with a chase camera on P2.
+bool g_splitPrototype = false;
 
 void update_hud_ready(const std::vector<CloneSlot>& clones,
                       bool camOn, const WinMmPadInfo winmm[kMaxWinMmPads]) {
@@ -3547,6 +3573,8 @@ void run(void*) {
     const auto coopIni = coop_ini_path();
     const int autoClones = std::max(0, std::min(3, coop_ini_int(coopIni, "clones", 0)));
     g_hotkeysAlways = coop_setting_is(coopIni, "hotkeys", "always");
+    g_splitPrototype = coop_setting_is(coopIni, "split", "on");
+    if (g_splitPrototype) api->log("story_probe: SPLIT PROTOTYPE v0 ON (alternating cameras, coop.ini split=on)");
     auto healthBars = load_health_bars(coopIni);
     bool ammoDisplay = !coop_setting_is(coopIni, "ammo_display", "off");
     bool infiniteAmmo = coop_setting_is(coopIni, "infinite_ammo", "on");
@@ -5764,6 +5792,14 @@ void run(void*) {
             const bool followGameplayOrbit = gameplayView && !cinematicView && hasCamRot;
             const Vec3 grot = followGameplayOrbit ? A::GET_GAMEPLAY_CAM_ROT(2) : Vec3{};
             const bool lookingBehind = followGameplayOrbit && hasLookBehind && A::IS_GAMEPLAY_CAM_LOOKING_BEHIND();
+            coopCam.split = g_splitPrototype;
+            if (!clones.empty() && finite(clonePositions[0])) {
+                coopCam.splitClonePos = clonePositions[0];
+                coopCam.splitCloneHeading = hasGetHeading ? A::GET_ENTITY_HEADING(clones[0].actor) : 0.0f;
+                coopCam.splitHasClone = true;
+            } else {
+                coopCam.splitHasClone = false;
+            }
             coopCam.update(groupPositions, dt, followGameplayOrbit && finite(grot), grot, lookingBehind);
             if (!wasRendering && coopCam.renderConfirmed) {
                 update_hud_ready(clones, true, winmmPads);
