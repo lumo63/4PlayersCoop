@@ -6571,13 +6571,16 @@ void run(void*) {
                 dx /= length;
                 dy /= length;
                 const float heading = wrap_rad(std::atan2(-dx, dy));
-                const float pace = in.sprint ? 3.0f : in.walk ? 1.0f : clampf(inputMag * 2.0f, 0.8f, 2.0f);
+                // Fork: clones walk by default (full stick = brisk walk, blend 1.2);
+                // running only while the sprint button (Cross / L3) is held.
+                const float pace = in.sprint ? 3.0f : in.walk ? 1.0f : clampf(inputMag * 1.2f, 0.6f, 1.2f);
                 if (tNow - g_moveDiagMs >= 500) {
                     g_moveDiagMs = tNow;
-                    char mmsg[240];
+                    char mmsg[260];
                     std::snprintf(mmsg, sizeof(mmsg),
-                                  "story_probe: %s move fwd=%.2f right=%.2f dx=%.2f dy=%.2f hdg=%.2f basis=(%.2f,%.2f,%.2f,%.2f) pos=(%.1f,%.1f) anim=%d aim=%d",
+                                  "story_probe: %s move fwd=%.2f right=%.2f dx=%.2f dy=%.2f hdg=%.2f pace=%.2f spr=%d basis=(%.2f,%.2f,%.2f,%.2f) pos=(%.1f,%.1f) anim=%d aim=%d",
                                   coop_menu::slot_tag(c.slotId), in.moveFwd, in.moveRight, dx, dy, heading,
+                                  pace, int(in.sprint),
                                   camFx, camFy, camRx, camRy, cpos.x, cpos.y,
                                   int(mode == MoveMode::Anim), int(in.aim));
                     api->log(mmsg);
