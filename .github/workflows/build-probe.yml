@@ -1,0 +1,41 @@
+name: build-probe
+on:
+  workflow_dispatch:
+  push:
+    branches: [vodka-0.7.7]
+    paths:
+      - 'probe/**'
+      - 'runtime/shvi/coop.ini'
+      - '.github/workflows/build-probe.yml'
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch SHVI source (SDK headers)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/vyksav/4PlayersCoop/releases/download/v2.0.0/4PlayersCoop-v2.0.0-Corresponding-Source.zip" -OutFile src.zip
+          Expand-Archive src.zip -DestinationPath src
+          $shvi = (Get-ChildItem src -Recurse -Directory -Filter scripthook-vi | Select-Object -First 1).FullName
+          if (-not (Test-Path "$shvi/sdk/include/shvi/shvi.h")) { throw "no shvi SDK in $shvi" }
+          "SHVI_SOURCE_DIR=$shvi" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Configure
+        shell: pwsh
+        run: cmake -S probe -B build -G "Visual Studio 17 2022" -A x64 "-DSHVI_SOURCE_DIR=$env:SHVI_SOURCE_DIR"
+      - name: Build story_probe
+        shell: pwsh
+        run: cmake --build build --config Release --target story_probe -- /m
+      - name: Check output
+        shell: pwsh
+        run: |
+          $p = Get-ChildItem build -Recurse -Filter story_probe.asi | Select-Object -First 1
+          if (-not $p) { throw "story_probe.asi not built" }
+          $bytes = [IO.File]::ReadAllBytes($p.FullName)
+          $txt = [Text.Encoding]::ASCII.GetString($bytes)
+          if ($txt -notmatch "auto-create") { throw "fork strings missing in story_probe.asi" }
+          "built $($p.FullName) $($bytes.Length) bytes"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: story_probe-fork
+          path: build/**/story_probe.asi

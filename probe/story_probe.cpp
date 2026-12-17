@@ -607,6 +607,14 @@ bool coop_setting_is(const std::filesystem::path& path, std::string_view key, st
     return coop_ini_value(ini, key) == value;
 }
 
+int coop_ini_int(const std::filesystem::path& path, std::string_view key, int fallback) {
+    std::ifstream file(path);
+    const std::string ini((std::istreambuf_iterator<char>(file)), {});
+    const auto value = coop_ini_value(ini, key);
+    if (value.empty()) return fallback;
+    return std::atoi(std::string(value).c_str());
+}
+
 bool save_coop_setting(const std::filesystem::path& path, std::string_view key, std::string_view setting) {
     std::ifstream file(path);
     std::error_code error;
@@ -685,8 +693,11 @@ void log_pos(const char* label, Vec3 v) {
     shvi::api()->log(line);
 }
 
+// Fork: coop.ini hotkeys = always keeps the legacy hotkeys active while the
+// menu is nominally available (e.g. the overlay cannot draw).
+bool g_hotkeysAlways = false;
 bool accepts_hotkey(std::uint32_t key) {
-    return key == '6' || key == kVkF8 || !g_menuAvailable.load();
+    return key == '6' || key == kVkF8 || !g_menuAvailable.load() || g_hotkeysAlways;
 }
 
 void on_key(std::uint32_t vk, int isDown, void*) {
@@ -3484,9 +3495,12 @@ Vec3 spot_near_player(Ref player, bool hasForward, int cloneIdx) {
     return pos;
 }
 
+// Fork: one-line pads summary, refreshed every tick from the main loop.
+char g_padsStatus[96] = "";
+
 void update_hud_ready(const std::vector<CloneSlot>& clones,
                       bool camOn, const WinMmPadInfo winmm[kMaxWinMmPads]) {
-    char buf[180];
+    char buf[260];
     std::string devices;
     for (std::size_t slot = 0; slot < kMaxClones; ++slot) {
         if (!devices.empty()) devices += "  ";
@@ -3505,7 +3519,8 @@ void update_hud_ready(const std::vector<CloneSlot>& clones,
         std::snprintf(tag, sizeof(tag), "%s: %s", coop_menu::slot_tag(slot), label);
         devices += tag;
     }
-    std::snprintf(buf, sizeof(buf), "%s | %s", camOn ? "Dynamic camera" : "Co-op", devices.c_str());
+    std::snprintf(buf, sizeof(buf), "%s | %s%s%s", camOn ? "Dynamic camera" : "Co-op", devices.c_str(),
+                  g_padsStatus[0] ? " | pads " : "", g_padsStatus);
     set_status(buf);
 }
 
@@ -3523,6 +3538,8 @@ void run(void*) {
     auto api = shvi::api();
     init_paths();
     const auto coopIni = coop_ini_path();
+    const int autoClones = std::max(0, std::min(3, coop_ini_int(coopIni, "clones", 0)));
+    g_hotkeysAlways = coop_setting_is(coopIni, "hotkeys", "always");
     auto healthBars = load_health_bars(coopIni);
     bool ammoDisplay = !coop_setting_is(coopIni, "ammo_display", "off");
     bool infiniteAmmo = coop_setting_is(coopIni, "infinite_ammo", "on");
@@ -3794,6 +3811,9 @@ void run(void*) {
         api->log(wmsg);
     }
     std::uint64_t lastWinMmScanMs = now_ms();
+    bool autoSpawnRequested = false;
+    std::string lastPadLog;
+    std::uint64_t lastPadLogMs = 0;
 
     std::vector<PendingSpawn> pendingSpawns;
     std::vector<PendingCharacterSwap> pendingSwaps;
@@ -4003,6 +4023,47 @@ void run(void*) {
                 winmm.scan(winmmPads);
             } else {
                 winmm.poll_all(winmmPads);
+            }
+        }
+        // Fork: what pads the mod sees (logged on change and at least every 30 s).
+        {
+            char summary[96];
+            int mask = 0, count = 0;
+            for (int i = 0; i < 4; ++i) if (padConnected[i]) { mask |= 1 << i; ++count; }
+            if (hostRouting) {
+                std::snprintf(summary, sizeof(summary), "host=%d mask=0x%X (C1:%s C2:%s C3:%s C4:%s)", count, mask,
+                              padConnected[0] ? "on" : "-", padConnected[1] ? "on" : "-",
+                              padConnected[2] ? "on" : "-", padConnected[3] ? "on" : "-");
+            } else {
+                int wm = 0;
+                for (int i = 0; i < kMaxWinMmPads; ++i) if (winmmPads[i].connected) ++wm;
+                std::snprintf(summary, sizeof(summary), "xinput=%d winmm=%d (0:%s 1:%s 2:%s 3:%s)", count, wm,
+                              winmmPads[0].connected ? device_name(InputDevice::Joy0, winmmPads) : "-",
+                              winmmPads[1].connected ? device_name(InputDevice::Joy1, winmmPads) : "-",
+                              winmmPads[2].connected ? device_name(InputDevice::Joy2, winmmPads) : "-",
+                              winmmPads[3].connected ? device_name(InputDevice::Joy3, winmmPads) : "-");
+            }
+            std::snprintf(g_padsStatus, sizeof(g_padsStatus), "%s", summary);
+            const std::uint64_t padNow = now_ms();
+            if (lastPadLog != summary || padNow - lastPadLogMs >= 30000) {
+                lastPadLog = summary;
+                lastPadLogMs = padNow;
+                char line[240];
+                std::snprintf(line, sizeof(line), "story_probe: pads %s hostRouting=%d", summary, hostRouting ? 1 : 0);
+                api->log(line);
+            }
+        }
+        // Fork: coop.ini clones = N auto-creates P2..P(1+N) without the menu.
+        if (autoClones > 0 && !autoSpawnRequested) {
+            autoSpawnRequested = true;
+            for (std::size_t slot = 0; slot < static_cast<std::size_t>(autoClones); ++slot) {
+                if (request_create(slot)) {
+                    char msg[128];
+                    std::snprintf(msg, sizeof(msg), "story_probe: auto-create %s (coop.ini clones=%d)",
+                                  coop_menu::slot_tag(slot), autoClones);
+                    api->log(msg);
+                    set_status((std::string("Creating ") + coop_menu::slot_tag(slot) + "...").c_str());
+                }
             }
         }
         const auto reserved_for_clone = [&](InputDevice device) {
