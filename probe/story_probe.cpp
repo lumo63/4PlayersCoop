@@ -5612,7 +5612,13 @@ void run(void*) {
                 break;
             case PassengerBoarding::Result::Cancel:
                 if (!playerInVeh && (jacking || same(playerApproach.vehicle, car))) {
-                    cancel_vehicle_entry(player);
+                    if (jacking) {
+                        // Fork: CLEAR_PED_TASKS_IMMEDIATELY faulted and crashed the title during a
+                        // carjack; let the game finish its own entry instead.
+                        api->log("story_probe: P1 boarding cancelled while jacking; game task left running");
+                    } else {
+                        cancel_vehicle_entry(player);
+                    }
                     playerApproach = {};
                 }
                 api->log("story_probe: P1 passenger task cancelled without retry");
@@ -5631,9 +5637,14 @@ void run(void*) {
         if (!clones.empty() && !g_demoTarget && canBoardAsPassenger && hasEnterVeh &&
             !playerInVeh && finite(ppos) &&
             (!hasGameplayView || coopCam.renderConfirmed || A::IS_GAMEPLAY_CAM_RENDERING())) {
-            const Ref nearest = valid(nearbyCloneCar) ? nearbyCloneCar :
+            // Fork: only redirect P1 to the passenger seat for a car a CLONE is driving.
+            // Redirecting for arbitrary occupied traffic cars made P1's enter press issue a
+            // passenger task on an NPC car, which the game treated as a carjack and the
+            // follow-up CLEAR_PED_TASKS_IMMEDIATELY crashed the title (22:20:51).
+            const bool cloneCar = valid(nearbyCloneCar) && A::DOES_ENTITY_EXIST(nearbyCloneCar);
+            const Ref nearest = cloneCar ? nearbyCloneCar :
                 passengerEntry.nearby_vehicle(ppos, tNow, requested);
-            const bool occupiedNearby = valid(nearest) && A::DOES_ENTITY_EXIST(nearest) &&
+            const bool occupiedNearby = cloneCar && valid(nearest) &&
                 (seat_occupied(nearest, kDriverSeat) ||
                  seat_reserved(nearest, kDriverSeat, {}, clones, player, tNow));
             passengerEntry.redirect(occupiedNearby || boarding.pending());
