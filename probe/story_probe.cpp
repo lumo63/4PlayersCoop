@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <intrin.h>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -3530,6 +3531,54 @@ char g_padsStatus[96] = "";
 std::uint64_t g_moveDiagMs = 0;
 // Fork: split-screen prototype v0 - alternate the shared camera with a chase camera on P2.
 bool g_splitPrototype = false;
+bool g_splitDumped = false;
+
+// Fork: locate the recompiled game image (larp-image-*.dll) via the PEB module list.
+bool wide_has_larp(const wchar_t* s, unsigned short bytes) {
+    if (!s) return false;
+    const unsigned n = bytes / 2;
+    for (unsigned i = 0; i + 5 < n; ++i) {
+        if (s[i] == L'l' && s[i+1] == L'a' && s[i+2] == L'r' && s[i+3] == L'p' &&
+            s[i+4] == L'-' && s[i+5] == L'i') return true;
+    }
+    return false;
+}
+std::uintptr_t find_larp_image_base() {
+    const auto peb = static_cast<std::uintptr_t>(__readgsqword(0x60));
+    if (!peb) return 0;
+    const auto ldr = *reinterpret_cast<const std::uintptr_t*>(peb + 0x18);
+    if (!ldr) return 0;
+    const auto head = reinterpret_cast<const std::uintptr_t*>(ldr + 0x20);
+    auto node = *head;
+    for (int guard = 0; guard < 512 && node && node != reinterpret_cast<std::uintptr_t>(head); ++guard) {
+        const auto entry = node - 0x10;
+        const auto base = *reinterpret_cast<const std::uintptr_t*>(entry + 0x30);
+        const auto nameLen = *reinterpret_cast<const unsigned short*>(entry + 0x58);
+        const auto nameBuf = *reinterpret_cast<const wchar_t* const*>(entry + 0x60);
+        if (wide_has_larp(nameBuf, nameLen)) return base;
+        node = *reinterpret_cast<const std::uintptr_t*>(node);
+    }
+    return 0;
+}
+bool dump_split_owner(const shvi_api* api) {
+    const auto base = find_larp_image_base();
+    if (!base) return false;
+    const auto owner = *reinterpret_cast<const std::uintptr_t*>(base + 0xA94D9F0);
+    if (!owner) return false;
+    char line[300];
+    std::snprintf(line, sizeof(line), "story_probe: split diag image=0x%llX owner=0x%llX",
+                  static_cast<unsigned long long>(base), static_cast<unsigned long long>(owner));
+    api->log(line);
+    for (std::size_t off = 0x6c0; off < 0x8b0; off += 0x40) {
+        char buf[220];
+        int n = std::snprintf(buf, sizeof(buf), "story_probe: split owner+0x%03llX", static_cast<unsigned long long>(off));
+        const auto* d = reinterpret_cast<const unsigned int*>(owner + off);
+        for (int i = 0; i < 16 && n < 190; ++i)
+            n += std::snprintf(buf + n, sizeof(buf) - n, " %08X", d[i]);
+        api->log(buf);
+    }
+    return true;
+}
 
 void update_hud_ready(const std::vector<CloneSlot>& clones,
                       bool camOn, const WinMmPadInfo winmm[kMaxWinMmPads]) {
@@ -5792,6 +5841,7 @@ void run(void*) {
             const bool followGameplayOrbit = gameplayView && !cinematicView && hasCamRot;
             const Vec3 grot = followGameplayOrbit ? A::GET_GAMEPLAY_CAM_ROT(2) : Vec3{};
             const bool lookingBehind = followGameplayOrbit && hasLookBehind && A::IS_GAMEPLAY_CAM_LOOKING_BEHIND();
+            if (g_splitPrototype && !g_splitDumped) g_splitDumped = dump_split_owner(api);
             coopCam.split = g_splitPrototype;
             if (!clones.empty() && finite(clonePositions[0])) {
                 coopCam.splitClonePos = clonePositions[0];
